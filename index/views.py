@@ -17,6 +17,19 @@ SECTIONS = [
     "noticias/economia",
 ]
 
+COMMON_HEADERS = {
+    # User-Agent “realista”
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/122.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/xml,text/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "es-EC,es;q=0.9,en;q=0.7",
+    "Referer": "https://www.eluniverso.com/",
+    "Connection": "keep-alive",
+}
+
 
 # Create your views here.
 
@@ -81,29 +94,58 @@ def xml_to_json_dict(xml_text: str) -> Dict[str, Any]:
     return xml_element_to_dict(root)
 
 
-async def fetch_one(client: httpx.AsyncClient, section: str) -> Dict[str, Any]:
-    url = BASE_URL.format(section=section)
-    try:
-        r = await client.get(url, timeout=20.0)
-        r.raise_for_status()
-        data = xml_to_json_dict(r.text)
-        return {"section": section, "ok": True, "data": data}
-    except Exception as e:
-        # No revienta todo el batch: devuelve error por sección
-        return {"section": section, "ok": False, "error": str(e)}
+# async def fetch_one(client: httpx.AsyncClient, section: str) -> Dict[str, Any]:
+#     url = BASE_URL.format(section=section)
+#     try:
+#         r = await client.get(url, timeout=20.0)
+#         r.raise_for_status()
+#         data = xml_to_json_dict(r.text)
+#         return {"section": section, "ok": True, "data": data}
+#     except Exception as e:
+#         # No revienta todo el batch: devuelve error por sección
+#         return {"section": section, "ok": False, "error": str(e)}
 
+
+# async def eluniverso_rss_batch(request):
+#     """
+#     GET /rss-batch
+#     Respuesta: [ {section, ok, data|error}, ... ]
+#     """
+#     async with httpx.AsyncClient(
+#         headers={
+#             "User-Agent": "DjangoRSSFetcher/1.0",
+#             "Accept": "application/xml,text/xml,*/*",
+#         }
+#     ) as client:
+#         tasks = [fetch_one(client, section) for section in SECTIONS]
+#         results = await asyncio.gather(*tasks)  # paralelo (concurrente)
+#     return JsonResponse(results, safe=False)
+
+
+async def fetch_one(client: httpx.AsyncClient, section: str):
+    url = BASE_URL.format(section=section)
+    r = await client.get(url, timeout=25.0)
+    # si es 403, lanza excepción clara
+    r.raise_for_status()
+    return {"section": section, "xml": r.text}
 
 async def eluniverso_rss_batch(request):
-    """
-    GET /rss-batch
-    Respuesta: [ {section, ok, data|error}, ... ]
-    """
     async with httpx.AsyncClient(
-        headers={
-            "User-Agent": "DjangoRSSFetcher/1.0",
-            "Accept": "application/xml,text/xml,*/*",
-        }
+        headers=COMMON_HEADERS,
+        follow_redirects=True,
+        http2=True,
     ) as client:
-        tasks = [fetch_one(client, section) for section in SECTIONS]
-        results = await asyncio.gather(*tasks)  # paralelo (concurrente)
-    return JsonResponse(results, safe=False)
+        # (opcional) “warm up” para obtener cookies básicas
+        await client.get("https://www.eluniverso.com/", timeout=15.0)
+
+        tasks = [fetch_one(client, s) for s in SECTIONS]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    out = []
+    for section, res in zip(SECTIONS, results):
+        if isinstance(res, Exception):
+            out.append({"section": section, "ok": False, "error": str(res)})
+        else:
+            out.append({"section": section, "ok": True, "xml": res["xml"]})
+
+    return JsonResponse(out, safe=False)
